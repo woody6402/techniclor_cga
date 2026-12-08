@@ -121,6 +121,19 @@ async def async_setup_entry(hass, config_entry, async_add_entities):
           suggested_object_id="technicolor_lan_ports"),
     ])
 
+    # 64-bit WAN traffic totals from overview/devStat (unlike dig_interface's
+    # 32-bit WANStats.Bytes* counters, these do not clamp at ~2 GiB).
+    sensors.extend([
+        TechnicolorCGAThroughputTotalSensor(technicolor, hass, config_entry.entry_id, host,
+          "WAN Total Download", "ThrptDnload", "ThrptDnstream", icon="mdi:download",
+          unique_suffix="wan_total_download",
+          suggested_object_id="technicolor_wan_total_download"),
+        TechnicolorCGAThroughputTotalSensor(technicolor, hass, config_entry.entry_id, host,
+          "WAN Total Upload", "ThrptUpload", "ThrptUpstream", icon="mdi:upload",
+          unique_suffix="wan_total_upload",
+          suggested_object_id="technicolor_wan_total_upload"),
+    ])
+
     for radio_id, band, suffix in (("1", "2.4 GHz", "2_4ghz"), ("2", "5 GHz", "5ghz")):
         sensors.append(TechnicolorCGAWifiSensor(
             technicolor, hass, config_entry.entry_id, host, f"WiFi {band}",
@@ -706,3 +719,34 @@ class TechnicolorCGAWifiSensor(TechnicolorCGABaseSensor):
         # Preserve firmware field names/values; do not expose arbitrary fields.
         self._attributes = {key: data[key] for key in fields if key in data}
         self._attributes["radio_id"] = self._radio_id
+
+
+class TechnicolorCGAThroughputTotalSensor(TechnicolorCGABaseSensor):
+    """64-bit cumulative WAN traffic total from overview/devStat.
+
+    Unlike WANStats.Bytes* in dig_interface (which are 32-bit and clamp at
+    2**31-1 / ~2 GiB), overview/devStat reports full 64-bit byte totals
+    alongside the modem's own instantaneous throughput estimate.
+    """
+
+    _data_group = "throughput"
+    _attr_device_class = SensorDeviceClass.DATA_SIZE
+    _attr_native_unit_of_measurement = UnitOfInformation.BYTES
+    _attr_state_class = SensorStateClass.TOTAL_INCREASING
+
+    def __init__(self, technicolor_cga, hass, config_entry_id, host, name,
+                 field, rate_field, *, icon, **kwargs):
+        super().__init__(technicolor_cga, hass, config_entry_id, host, name, **kwargs)
+        self._field = field
+        self._rate_field = rate_field
+        self._attr_icon = icon
+
+    def _apply_data(self, data):
+        if str(data.get("state", "")).strip() != "0":
+            raise ValueError(f"devStat state is not ready: {data.get('state')!r}")
+        value = _to_int(data.get(self._field))
+        if value is None:
+            raise ValueError(f"Missing or invalid {self._field}")
+        self._state = value
+        rate_bps = _to_int(data.get(self._rate_field))
+        self._attributes = {"current_rate_bps": rate_bps} if rate_bps is not None else {}

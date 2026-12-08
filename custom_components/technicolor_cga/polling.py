@@ -60,7 +60,8 @@ class RouterPoller:
         # Calls are deliberately serial because they share one router session.
         # DHCP feeds all DHCP sensors, Hosts feeds both device sensors, and so on.
         # API methods fetch fresh data; sharing happens through this snapshot.
-        # WiFi is last so its failure cannot prevent earlier groups from loading.
+        # WiFi and throughput are last so their failure cannot prevent earlier
+        # groups from loading on firmware variants that lack those endpoints.
         self._groups = (
             ("system", api.system),
             ("dhcp", api.dhcp),
@@ -68,6 +69,7 @@ class RouterPoller:
             ("levels", api.levels),
             ("interfaces", api.interfaces),
             ("wifi", api.wifi),
+            ("throughput", api.throughput),
         )
 
     async def async_refresh(self):

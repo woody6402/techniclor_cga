@@ -162,6 +162,15 @@ class TechnicolorCGA:
         endpoint = self.endpoint("dig_interface", [])
         return self.call(endpoint)
 
+    def throughput(self):
+        """Fetch 64-bit WAN traffic totals and current rates from overview/devStat."""
+        endpoint = self.endpoint("overview", ["devStat"])
+        data = self.call(endpoint)
+        dev_stat = data.get("devStat") if isinstance(data, dict) else None
+        if not isinstance(dev_stat, dict):
+            raise ValueError("Missing devStat in overview response")
+        return dev_stat
+
     def wifi(self):
         """Fetch both radios; this endpoint has one envelope per radio."""
         fields = [

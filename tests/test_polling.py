@@ -62,6 +62,7 @@ def make_api():
         levels=Mock(return_value={'DSTbl': [row, dict(row, LockStatus='Unlocked', PowerLevel='99 dBmV', SNRLevel='0 dB')], 'USTbl': [row], 'ErrTbl': [{'Correcteds': '3', 'Uncorrectables': '0'}]}),
         wifi=Mock(return_value={str(i): {'RadioEnable': 'true', 'Channel': str(channel)} for i, channel in ((1, 11), (2, 100))}),
         interfaces=Mock(return_value={'WANEthernet': {'Status': 'Up'}, 'WANStats': {k: '10' for k in ('PacketsReceived','PacketsSent','BytesReceived','BytesSent','ErrorsReceived','ErrorsSent')}, 'LANEtherTable': [{'Status': 'Up'}]}),
+        throughput=Mock(return_value={'state': 0, 'ThrptDnload': '1363394412544', 'ThrptUpload': '397971668992', 'ThrptDnstream': '1782579', 'ThrptUpstream': '142336'}),
     )
 
 
@@ -88,7 +89,7 @@ class PollingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.api.aDev.call_count, 1)
         self.api.dhcp.side_effect = None
         await self.poller.async_refresh()
-        self.assertEqual(len(self.poller.data), 6)
+        self.assertEqual(len(self.poller.data), 7)
 
     async def test_stop_and_overlap(self):
         pending = asyncio.get_running_loop().create_future()
@@ -128,13 +129,13 @@ class PollingTests(unittest.IsolatedAsyncioTestCase):
         timer = Mock(return_value=Mock())
         with patch.object(sensor, 'async_track_time_interval', timer):
             await sensor.async_setup_entry(self.hass, entry, lambda items, **kw: entities.extend(items))
-            self.assertEqual(len(entities), 19)
+            self.assertEqual(len(entities), 21)
             self.assertTrue(entities[0]._attr_available)
             self.assertFalse(entities[1]._attr_available)
             self.api.dhcp.side_effect = None
             tick = timer.call_args.args[1]
             await tick(None)
-            self.assertEqual(len(entities), 21)
+            self.assertEqual(len(entities), 23)
             self.assertTrue(all(e._attr_available for e in entities))
             self.assertEqual(self.api.dhcp.call_count, 2)
             self.assertEqual(self.api.aDev.call_count, 1)
@@ -143,6 +144,10 @@ class PollingTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(by_suffix['downstream_power'].state, 2)
             self.assertEqual(by_suffix['downstream_snr'].state, 41)
             self.assertEqual(by_suffix['downstream_correcteds']._attr_state_class, 'total_increasing')
+            self.assertEqual(by_suffix['wan_total_download'].state, 1363394412544)
+            self.assertEqual(by_suffix['wan_total_upload'].state, 397971668992)
+            self.assertEqual(by_suffix['wan_total_download'].extra_state_attributes, {'current_rate_bps': 1782579})
+            self.assertEqual(by_suffix['wan_total_upload'].extra_state_attributes, {'current_rate_bps': 142336})
             self.api.aDev.return_value = {'hostTbl': []}
             await tick(None)
             self.assertEqual(by_suffix['hosts'].state, 0)
@@ -157,14 +162,14 @@ class PollingTests(unittest.IsolatedAsyncioTestCase):
             self.api.system.side_effect = None
             await tick(None)
             self.assertTrue(all(e._attr_available for e in entities))
-            self.assertEqual(len(entities), 21)
+            self.assertEqual(len(entities), 23)
 
     async def test_healthy_setup_fetches_each_group_once(self):
         entry = SimpleNamespace(entry_id='test', options={}, data={})
         entities = []
         with patch.object(sensor, 'async_track_time_interval', Mock(return_value=Mock())):
             await sensor.async_setup_entry(self.hass, entry, lambda items, **kw: entities.extend(items))
-        self.assertEqual(len(entities), 21)
+        self.assertEqual(len(entities), 23)
         for fn in vars(self.api).values():
             self.assertEqual(fn.call_count, 1)
         self.assertTrue(all(e._attr_available for e in entities))
@@ -174,7 +179,7 @@ class PollingTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(await self.poller.async_refresh())
         self.poller.resume()
         self.assertTrue(await self.poller.async_refresh())
-        self.assertEqual(len(self.poller.data), 6)
+        self.assertEqual(len(self.poller.data), 7)
 
     async def test_system_diagnostics_survive_failure_and_clear_on_recovery(self):
         system = sensor.TechnicolorCGASystemSensor(self.api, self.hass, 'test', 'router', 'System', {})
@@ -227,6 +232,27 @@ class PollingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(radios[1].state, 'Enabled')
         self.assertEqual(radios[1].extra_state_attributes['Channel'], '100')
         self.assertEqual(self.poller.diagnostics['poll_status'], 'ok')
+
+    async def test_throughput_unavailable_on_nonzero_state_or_missing_field(self):
+        entity = sensor.TechnicolorCGAThroughputTotalSensor(
+            self.api, self.hass, 'test', 'router', 'WAN Total Download',
+            'ThrptDnload', 'ThrptDnstream', icon='mdi:download',
+        )
+        entity._poller = self.poller
+        self.api.throughput.return_value = {'state': 1, 'ThrptDnload': '12345'}
+        await self.poller.async_refresh()
+        await entity.async_update()
+        self.assertFalse(entity._attr_available)
+        self.api.throughput.return_value = {'state': 0, 'ThrptDnload': ''}
+        await self.poller.async_refresh()
+        await entity.async_update()
+        self.assertFalse(entity._attr_available)
+        self.api.throughput.return_value = {'state': '0', 'ThrptDnload': '999999999999', 'ThrptDnstream': '500000'}
+        await self.poller.async_refresh()
+        await entity.async_update()
+        self.assertTrue(entity._attr_available)
+        self.assertEqual(entity.state, 999999999999)
+        self.assertEqual(entity.extra_state_attributes, {'current_rate_bps': 500000})
 
     async def test_invalid_response(self):
         for invalid in (None, {}, [], 'invalid'):

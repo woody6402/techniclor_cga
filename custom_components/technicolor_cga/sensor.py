@@ -104,12 +104,14 @@ async def async_setup_entry(hass, config_entry, async_add_entities):
         TechnicolorCGAWanCounterSensor(technicolor, hass, config_entry.entry_id, host,
           "WAN Packets Sent", "PacketsSent", unique_suffix="wan_packets_sent",
           suggested_object_id="technicolor_wan_packets_sent"),
-        TechnicolorCGAWanCounterSensor(technicolor, hass, config_entry.entry_id, host,
-          "WAN Bytes Received", "BytesReceived", unique_suffix="wan_bytes_received",
-          suggested_object_id="technicolor_wan_bytes_received", data_size=True),
-        TechnicolorCGAWanCounterSensor(technicolor, hass, config_entry.entry_id, host,
-          "WAN Bytes Sent", "BytesSent", unique_suffix="wan_bytes_sent",
-          suggested_object_id="technicolor_wan_bytes_sent", data_size=True),
+        TechnicolorCGAWanBytesSensor(technicolor, hass, config_entry.entry_id, host,
+          "WAN Bytes Received", "BytesReceived", "ThrptDnload", "ThrptDnstream",
+          unique_suffix="wan_bytes_received",
+          suggested_object_id="technicolor_wan_bytes_received"),
+        TechnicolorCGAWanBytesSensor(technicolor, hass, config_entry.entry_id, host,
+          "WAN Bytes Sent", "BytesSent", "ThrptUpload", "ThrptUpstream",
+          unique_suffix="wan_bytes_sent",
+          suggested_object_id="technicolor_wan_bytes_sent"),
         TechnicolorCGAWanCounterSensor(technicolor, hass, config_entry.entry_id, host,
           "WAN Errors Received", "ErrorsReceived", unique_suffix="wan_errors_received",
           suggested_object_id="technicolor_wan_errors_received", diagnostic=True),
@@ -152,39 +154,7 @@ async def async_setup_entry(hass, config_entry, async_add_entities):
         sensors.extend(new_sensors)
         return new_sensors
 
-    throughput_added = False
-
-    async def _add_throughput_sensors():
-        # Only create 64-bit overview/devStat sensors on firmware that exposes
-        # the endpoint, and discover them after recovery if setup was partial.
-        nonlocal throughput_added
-        if throughput_added or not poller.data.get("throughput"):
-            return []
-        new_sensors = [
-            TechnicolorCGAThroughputTotalSensor(
-                technicolor, hass, config_entry.entry_id, host,
-                "WAN Total Download", "ThrptDnload", "ThrptDnstream",
-                icon="mdi:download",
-                unique_suffix="wan_total_download",
-                suggested_object_id="technicolor_wan_total_download",
-            ),
-            TechnicolorCGAThroughputTotalSensor(
-                technicolor, hass, config_entry.entry_id, host,
-                "WAN Total Upload", "ThrptUpload", "ThrptUpstream",
-                icon="mdi:upload",
-                unique_suffix="wan_total_upload",
-                suggested_object_id="technicolor_wan_total_upload",
-            ),
-        ]
-        for sensor in new_sensors:
-            sensor._poller = poller
-            await sensor.async_update()
-        throughput_added = True
-        sensors.extend(new_sensors)
-        return new_sensors
-
     await _add_dhcp_sensors()
-    await _add_throughput_sensors()
     for sensor in sensors:
         await sensor.async_update()
     async_add_entities(sensors, update_before_add=False)
@@ -196,7 +166,6 @@ async def async_setup_entry(hass, config_entry, async_add_entities):
         # cannot replace the snapshot while it is being applied.
         existing = list(sensors)
         new_sensors = await _add_dhcp_sensors()
-        new_sensors.extend(await _add_throughput_sensors())
         for sensor in existing:
             await sensor.async_update()
             sensor.async_write_ha_state()
@@ -741,32 +710,53 @@ class TechnicolorCGAWifiSensor(TechnicolorCGABaseSensor):
         self._attributes["radio_id"] = self._radio_id
 
 
-class TechnicolorCGAThroughputTotalSensor(TechnicolorCGABaseSensor):
-    """64-bit cumulative WAN traffic total from overview/devStat.
+class TechnicolorCGAWanBytesSensor(TechnicolorCGAWanCounterSensor):
+    """Cumulative WAN byte counter, preferring 64-bit overview/devStat.
 
-    Unlike WANStats.Bytes* in dig_interface (which are 32-bit and clamp at
-    2**31-1 / ~2 GiB), overview/devStat reports full 64-bit byte totals
-    alongside the modem's own instantaneous throughput estimate.
+    ``dig_interface``'s ``WANStats.Bytes*`` counters are 32-bit on Technicolor
+    CGA firmware and clamp at ~2 GiB / 4.3 GiB. On firmware that exposes
+    ``overview/devStat`` (``ThrptDnload`` / ``ThrptUpload``), this sensor uses
+    those 64-bit totals instead and latches onto them so a transient devStat
+    hiccup never falls back to the clamped 32-bit counter (which would cause a
+    false ``total_increasing`` reset spike).
     """
 
-    _data_group = "throughput"
-    _attr_device_class = SensorDeviceClass.DATA_SIZE
-    _attr_native_unit_of_measurement = UnitOfInformation.BYTES
-    _attr_state_class = SensorStateClass.TOTAL_INCREASING
-
     def __init__(self, technicolor_cga, hass, config_entry_id, host, name,
-                 field, rate_field, *, icon, **kwargs):
-        super().__init__(technicolor_cga, hass, config_entry_id, host, name, **kwargs)
-        self._field = field
+                 field, devstat_field, rate_field, **kwargs):
+        super().__init__(
+            technicolor_cga, hass, config_entry_id, host, name, field,
+            data_size=True, **kwargs,
+        )
+        self._devstat_field = devstat_field
         self._rate_field = rate_field
-        self._attr_icon = icon
+        self._use_devstat = False
 
-    def _apply_data(self, data):
-        if str(data.get("state", "")).strip() != "0":
-            raise ValueError(f"devStat state is not ready: {data.get('state')!r}")
-        value = _to_int(data.get(self._field))
-        if value is None:
-            raise ValueError(f"Missing or invalid {self._field}")
-        self._state = value
-        rate_bps = _to_int(data.get(self._rate_field))
-        self._attributes = {"current_rate_bps": rate_bps} if rate_bps is not None else {}
+    async def async_update(self):
+        throughput = self._poller.data.get("throughput")
+        if throughput is not None:
+            self._use_devstat = True
+
+        if self._use_devstat:
+            self._attr_available = False
+            if throughput is None:
+                return
+            try:
+                if str(throughput.get("state", "")).strip() != "0":
+                    raise ValueError(f"devStat state is not ready: {throughput.get('state')!r}")
+                value = _to_int(throughput.get(self._devstat_field))
+                if value is None:
+                    raise ValueError(f"Missing or invalid {self._devstat_field}")
+                self._state = value
+                attrs = {"source": "overview/devStat"}
+                rate_bps = _to_int(throughput.get(self._rate_field))
+                if rate_bps is not None:
+                    attrs["current_rate_bps"] = rate_bps
+                self._attributes = attrs
+                self._attr_available = True
+            except Exception as err:
+                _LOGGER.error("Invalid data for %s: %s", self.name, err)
+            return
+
+        await super().async_update()
+        if self._attr_available:
+            self._attributes = {"source": "dig_interface"}

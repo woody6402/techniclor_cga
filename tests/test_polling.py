@@ -135,7 +135,7 @@ class PollingTests(unittest.IsolatedAsyncioTestCase):
             self.api.dhcp.side_effect = None
             tick = timer.call_args.args[1]
             await tick(None)
-            self.assertEqual(len(entities), 23)
+            self.assertEqual(len(entities), 21)
             self.assertTrue(all(e._attr_available for e in entities))
             self.assertEqual(self.api.dhcp.call_count, 2)
             self.assertEqual(self.api.aDev.call_count, 1)
@@ -144,10 +144,10 @@ class PollingTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(by_suffix['downstream_power'].state, 2)
             self.assertEqual(by_suffix['downstream_snr'].state, 41)
             self.assertEqual(by_suffix['downstream_correcteds']._attr_state_class, 'total_increasing')
-            self.assertEqual(by_suffix['wan_total_download'].state, 1363394412544)
-            self.assertEqual(by_suffix['wan_total_upload'].state, 397971668992)
-            self.assertEqual(by_suffix['wan_total_download'].extra_state_attributes, {'current_rate_bps': 1782579})
-            self.assertEqual(by_suffix['wan_total_upload'].extra_state_attributes, {'current_rate_bps': 142336})
+            self.assertEqual(by_suffix['wan_bytes_received'].state, 1363394412544)
+            self.assertEqual(by_suffix['wan_bytes_sent'].state, 397971668992)
+            self.assertEqual(by_suffix['wan_bytes_received'].extra_state_attributes, {'source': 'overview/devStat', 'current_rate_bps': 1782579})
+            self.assertEqual(by_suffix['wan_bytes_sent'].extra_state_attributes, {'source': 'overview/devStat', 'current_rate_bps': 142336})
             self.api.aDev.return_value = {'hostTbl': []}
             await tick(None)
             self.assertEqual(by_suffix['hosts'].state, 0)
@@ -162,14 +162,14 @@ class PollingTests(unittest.IsolatedAsyncioTestCase):
             self.api.system.side_effect = None
             await tick(None)
             self.assertTrue(all(e._attr_available for e in entities))
-            self.assertEqual(len(entities), 23)
+            self.assertEqual(len(entities), 21)
 
     async def test_healthy_setup_fetches_each_group_once(self):
         entry = SimpleNamespace(entry_id='test', options={}, data={})
         entities = []
         with patch.object(sensor, 'async_track_time_interval', Mock(return_value=Mock())):
             await sensor.async_setup_entry(self.hass, entry, lambda items, **kw: entities.extend(items))
-        self.assertEqual(len(entities), 23)
+        self.assertEqual(len(entities), 21)
         for fn in vars(self.api).values():
             self.assertEqual(fn.call_count, 1)
         self.assertTrue(all(e._attr_available for e in entities))
@@ -233,10 +233,10 @@ class PollingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(radios[1].extra_state_attributes['Channel'], '100')
         self.assertEqual(self.poller.diagnostics['poll_status'], 'ok')
 
-    async def test_throughput_unavailable_on_nonzero_state_or_missing_field(self):
-        entity = sensor.TechnicolorCGAThroughputTotalSensor(
-            self.api, self.hass, 'test', 'router', 'WAN Total Download',
-            'ThrptDnload', 'ThrptDnstream', icon='mdi:download',
+    async def test_wan_bytes_latches_to_devstat_and_validates_state(self):
+        entity = sensor.TechnicolorCGAWanBytesSensor(
+            self.api, self.hass, 'test', 'router', 'WAN Bytes Received',
+            'BytesReceived', 'ThrptDnload', 'ThrptDnstream',
         )
         entity._poller = self.poller
         self.api.throughput.return_value = {'state': 1, 'ThrptDnload': '12345'}
@@ -252,9 +252,14 @@ class PollingTests(unittest.IsolatedAsyncioTestCase):
         await entity.async_update()
         self.assertTrue(entity._attr_available)
         self.assertEqual(entity.state, 999999999999)
-        self.assertEqual(entity.extra_state_attributes, {'current_rate_bps': 500000})
+        self.assertEqual(entity.extra_state_attributes, {'source': 'overview/devStat', 'current_rate_bps': 500000})
+        # Once latched onto devStat, a later None must NOT fall back to 32-bit dig_interface.
+        self.api.throughput.return_value = None
+        await self.poller.async_refresh()
+        await entity.async_update()
+        self.assertFalse(entity._attr_available)
 
-    async def test_unsupported_throughput_endpoint_is_nonfatal_and_skips_entities(self):
+    async def test_unsupported_throughput_endpoint_falls_back_to_dig_interface(self):
         self.api.throughput.return_value = None
         entry = SimpleNamespace(entry_id='test', options={}, data={})
         entities = []
@@ -262,9 +267,11 @@ class PollingTests(unittest.IsolatedAsyncioTestCase):
             await sensor.async_setup_entry(self.hass, entry, lambda items, **kw: entities.extend(items))
         self.assertEqual(len(entities), 21)
         self.assertTrue(all(e._attr_available for e in entities))
-        suffixes = {e._attr_unique_id.removeprefix('test_') for e in entities}
-        self.assertNotIn('wan_total_download', suffixes)
-        self.assertNotIn('wan_total_upload', suffixes)
+        by_suffix = {e._attr_unique_id.removeprefix('test_'): e for e in entities}
+        self.assertEqual(by_suffix['wan_bytes_received'].state, 10)
+        self.assertEqual(by_suffix['wan_bytes_sent'].state, 10)
+        self.assertEqual(by_suffix['wan_bytes_received'].extra_state_attributes, {'source': 'dig_interface'})
+        self.assertEqual(by_suffix['wan_bytes_sent'].extra_state_attributes, {'source': 'dig_interface'})
         poller = self.hass.data['technicolor_cga']['test']['poller']
         self.assertEqual(poller.diagnostics['poll_status'], 'ok')
         self.assertIsNotNone(poller.diagnostics['last_success'])

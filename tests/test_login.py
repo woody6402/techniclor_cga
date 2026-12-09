@@ -119,6 +119,32 @@ class LoginTests(unittest.TestCase):
             self.api.login()
         self.assertEqual(self.api.session.post.call_count, 2)
 
+    def test_throughput_unsupported_does_not_relogin(self):
+        self.api.login = Mock()
+        not_found = response({'error': 'error', 'message': 'Not Found'})
+        not_found.status_code = 404
+        invalid_json = Mock(status_code=200)
+        invalid_json.json.side_effect = ValueError('not json')
+        for resp in (
+            not_found,
+            invalid_json,
+            response({'error': 'error', 'message': 'Invalid URL!'}),
+            response({'error': 'ok', 'data': {}}),
+        ):
+            self.api.session.get.return_value = resp
+            self.assertIsNone(self.api.throughput())
+        self.api.login.assert_not_called()
+
+    def test_throughput_unauthorized_retries_once(self):
+        self.api.session.get.side_effect = [
+            response({'error': 'error', 'message': 'Unauthorized access!'}),
+            response({'error': 'ok', 'data': {'devStat': {'state': 0, 'ThrptDnload': '1234'}}}),
+        ]
+        self.api.login = Mock()
+        self.assertEqual(self.api.throughput(), {'state': 0, 'ThrptDnload': '1234'})
+        self.api.login.assert_called_once()
+        self.assertEqual(self.api.session.get.call_count, 2)
+
     def test_levels_and_interfaces_always_fetch_fresh_data(self):
         for name in ('levels', 'interfaces'):
             self.api.session.get.reset_mock()

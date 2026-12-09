@@ -121,19 +121,6 @@ async def async_setup_entry(hass, config_entry, async_add_entities):
           suggested_object_id="technicolor_lan_ports"),
     ])
 
-    # 64-bit WAN traffic totals from overview/devStat (unlike dig_interface's
-    # 32-bit WANStats.Bytes* counters, these do not clamp at ~2 GiB).
-    sensors.extend([
-        TechnicolorCGAThroughputTotalSensor(technicolor, hass, config_entry.entry_id, host,
-          "WAN Total Download", "ThrptDnload", "ThrptDnstream", icon="mdi:download",
-          unique_suffix="wan_total_download",
-          suggested_object_id="technicolor_wan_total_download"),
-        TechnicolorCGAThroughputTotalSensor(technicolor, hass, config_entry.entry_id, host,
-          "WAN Total Upload", "ThrptUpload", "ThrptUpstream", icon="mdi:upload",
-          unique_suffix="wan_total_upload",
-          suggested_object_id="technicolor_wan_total_upload"),
-    ])
-
     for radio_id, band, suffix in (("1", "2.4 GHz", "2_4ghz"), ("2", "5 GHz", "5ghz")):
         sensors.append(TechnicolorCGAWifiSensor(
             technicolor, hass, config_entry.entry_id, host, f"WiFi {band}",
@@ -165,7 +152,39 @@ async def async_setup_entry(hass, config_entry, async_add_entities):
         sensors.extend(new_sensors)
         return new_sensors
 
+    throughput_added = False
+
+    async def _add_throughput_sensors():
+        # Only create 64-bit overview/devStat sensors on firmware that exposes
+        # the endpoint, and discover them after recovery if setup was partial.
+        nonlocal throughput_added
+        if throughput_added or not poller.data.get("throughput"):
+            return []
+        new_sensors = [
+            TechnicolorCGAThroughputTotalSensor(
+                technicolor, hass, config_entry.entry_id, host,
+                "WAN Total Download", "ThrptDnload", "ThrptDnstream",
+                icon="mdi:download",
+                unique_suffix="wan_total_download",
+                suggested_object_id="technicolor_wan_total_download",
+            ),
+            TechnicolorCGAThroughputTotalSensor(
+                technicolor, hass, config_entry.entry_id, host,
+                "WAN Total Upload", "ThrptUpload", "ThrptUpstream",
+                icon="mdi:upload",
+                unique_suffix="wan_total_upload",
+                suggested_object_id="technicolor_wan_total_upload",
+            ),
+        ]
+        for sensor in new_sensors:
+            sensor._poller = poller
+            await sensor.async_update()
+        throughput_added = True
+        sensors.extend(new_sensors)
+        return new_sensors
+
     await _add_dhcp_sensors()
+    await _add_throughput_sensors()
     for sensor in sensors:
         await sensor.async_update()
     async_add_entities(sensors, update_before_add=False)
@@ -177,6 +196,7 @@ async def async_setup_entry(hass, config_entry, async_add_entities):
         # cannot replace the snapshot while it is being applied.
         existing = list(sensors)
         new_sensors = await _add_dhcp_sensors()
+        new_sensors.extend(await _add_throughput_sensors())
         for sensor in existing:
             await sensor.async_update()
             sensor.async_write_ha_state()

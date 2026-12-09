@@ -163,13 +163,35 @@ class TechnicolorCGA:
         return self.call(endpoint)
 
     def throughput(self):
-        """Fetch 64-bit WAN traffic totals and current rates from overview/devStat."""
+        """Fetch 64-bit WAN traffic totals and current rates from overview/devStat.
+
+        Returns ``None`` when the firmware does not expose ``overview/devStat``
+        so callers can treat this endpoint as optional without triggering a
+        re-login or failing the polling round.
+        """
         endpoint = self.endpoint("overview", ["devStat"])
-        data = self.call(endpoint)
+        request = self.session.get(endpoint, timeout=REQUEST_TIMEOUT)
+        if request.status_code == 404:
+            return None
+        try:
+            response = request.json()
+        except ValueError:
+            return None
+        message = response.get("message", "") if isinstance(response, dict) else ""
+        if request.status_code == 401 or (
+            isinstance(message, str) and "unauthorized" in message.lower()
+        ):
+            self.login()
+            request = self.session.get(endpoint, timeout=REQUEST_TIMEOUT)
+            if request.status_code == 404:
+                return None
+            try:
+                response = request.json()
+            except ValueError:
+                return None
+        data = response.get("data") if isinstance(response, dict) else None
         dev_stat = data.get("devStat") if isinstance(data, dict) else None
-        if not isinstance(dev_stat, dict):
-            raise ValueError("Missing devStat in overview response")
-        return dev_stat
+        return dev_stat if isinstance(dev_stat, dict) and dev_stat else None
 
     def wifi(self):
         """Fetch both radios; this endpoint has one envelope per radio."""

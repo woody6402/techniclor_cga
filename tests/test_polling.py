@@ -129,7 +129,7 @@ class PollingTests(unittest.IsolatedAsyncioTestCase):
         timer = Mock(return_value=Mock())
         with patch.object(sensor, 'async_track_time_interval', timer):
             await sensor.async_setup_entry(self.hass, entry, lambda items, **kw: entities.extend(items))
-            self.assertEqual(len(entities), 21)
+            self.assertEqual(len(entities), 19)
             self.assertTrue(entities[0]._attr_available)
             self.assertFalse(entities[1]._attr_available)
             self.api.dhcp.side_effect = None
@@ -253,6 +253,22 @@ class PollingTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(entity._attr_available)
         self.assertEqual(entity.state, 999999999999)
         self.assertEqual(entity.extra_state_attributes, {'current_rate_bps': 500000})
+
+    async def test_unsupported_throughput_endpoint_is_nonfatal_and_skips_entities(self):
+        self.api.throughput.return_value = None
+        entry = SimpleNamespace(entry_id='test', options={}, data={})
+        entities = []
+        with patch.object(sensor, 'async_track_time_interval', Mock(return_value=Mock())):
+            await sensor.async_setup_entry(self.hass, entry, lambda items, **kw: entities.extend(items))
+        self.assertEqual(len(entities), 21)
+        self.assertTrue(all(e._attr_available for e in entities))
+        suffixes = {e._attr_unique_id.removeprefix('test_') for e in entities}
+        self.assertNotIn('wan_total_download', suffixes)
+        self.assertNotIn('wan_total_upload', suffixes)
+        poller = self.hass.data['technicolor_cga']['test']['poller']
+        self.assertEqual(poller.diagnostics['poll_status'], 'ok')
+        self.assertIsNotNone(poller.diagnostics['last_success'])
+        self.assertIsNone(poller.diagnostics['failed_group'])
 
     async def test_invalid_response(self):
         for invalid in (None, {}, [], 'invalid'):

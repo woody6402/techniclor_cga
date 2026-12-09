@@ -104,12 +104,14 @@ async def async_setup_entry(hass, config_entry, async_add_entities):
         TechnicolorCGAWanCounterSensor(technicolor, hass, config_entry.entry_id, host,
           "WAN Packets Sent", "PacketsSent", unique_suffix="wan_packets_sent",
           suggested_object_id="technicolor_wan_packets_sent"),
-        TechnicolorCGAWanCounterSensor(technicolor, hass, config_entry.entry_id, host,
-          "WAN Bytes Received", "BytesReceived", unique_suffix="wan_bytes_received",
-          suggested_object_id="technicolor_wan_bytes_received", data_size=True),
-        TechnicolorCGAWanCounterSensor(technicolor, hass, config_entry.entry_id, host,
-          "WAN Bytes Sent", "BytesSent", unique_suffix="wan_bytes_sent",
-          suggested_object_id="technicolor_wan_bytes_sent", data_size=True),
+        TechnicolorCGAWanBytesSensor(technicolor, hass, config_entry.entry_id, host,
+          "WAN Bytes Received", "BytesReceived", "ThrptDnload", "ThrptDnstream",
+          unique_suffix="wan_bytes_received",
+          suggested_object_id="technicolor_wan_bytes_received"),
+        TechnicolorCGAWanBytesSensor(technicolor, hass, config_entry.entry_id, host,
+          "WAN Bytes Sent", "BytesSent", "ThrptUpload", "ThrptUpstream",
+          unique_suffix="wan_bytes_sent",
+          suggested_object_id="technicolor_wan_bytes_sent"),
         TechnicolorCGAWanCounterSensor(technicolor, hass, config_entry.entry_id, host,
           "WAN Errors Received", "ErrorsReceived", unique_suffix="wan_errors_received",
           suggested_object_id="technicolor_wan_errors_received", diagnostic=True),
@@ -706,3 +708,55 @@ class TechnicolorCGAWifiSensor(TechnicolorCGABaseSensor):
         # Preserve firmware field names/values; do not expose arbitrary fields.
         self._attributes = {key: data[key] for key in fields if key in data}
         self._attributes["radio_id"] = self._radio_id
+
+
+class TechnicolorCGAWanBytesSensor(TechnicolorCGAWanCounterSensor):
+    """Cumulative WAN byte counter, preferring 64-bit overview/devStat.
+
+    ``dig_interface``'s ``WANStats.Bytes*`` counters are 32-bit on Technicolor
+    CGA firmware and clamp at ~2 GiB / 4.3 GiB. On firmware that exposes
+    ``overview/devStat`` (``ThrptDnload`` / ``ThrptUpload``), this sensor uses
+    those 64-bit totals instead and latches onto them so a transient devStat
+    hiccup never falls back to the clamped 32-bit counter (which would cause a
+    false ``total_increasing`` reset spike).
+    """
+
+    def __init__(self, technicolor_cga, hass, config_entry_id, host, name,
+                 field, devstat_field, rate_field, **kwargs):
+        super().__init__(
+            technicolor_cga, hass, config_entry_id, host, name, field,
+            data_size=True, **kwargs,
+        )
+        self._devstat_field = devstat_field
+        self._rate_field = rate_field
+        self._use_devstat = False
+
+    async def async_update(self):
+        throughput = self._poller.data.get("throughput")
+        if throughput is not None:
+            self._use_devstat = True
+
+        if self._use_devstat:
+            self._attr_available = False
+            if throughput is None:
+                return
+            try:
+                if str(throughput.get("state", "")).strip() != "0":
+                    raise ValueError(f"devStat state is not ready: {throughput.get('state')!r}")
+                value = _to_int(throughput.get(self._devstat_field))
+                if value is None:
+                    raise ValueError(f"Missing or invalid {self._devstat_field}")
+                self._state = value
+                attrs = {"source": "overview/devStat"}
+                rate_bps = _to_int(throughput.get(self._rate_field))
+                if rate_bps is not None:
+                    attrs["current_rate_bps"] = rate_bps
+                self._attributes = attrs
+                self._attr_available = True
+            except Exception as err:
+                _LOGGER.error("Invalid data for %s: %s", self.name, err)
+            return
+
+        await super().async_update()
+        if self._attr_available:
+            self._attributes = {"source": "dig_interface"}

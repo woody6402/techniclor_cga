@@ -314,6 +314,10 @@ class TechnicolorCGADHCPSensor(TechnicolorCGABaseSensor):
 class TechnicolorCGAHostSensor(TechnicolorCGABaseSensor):
     """Host sensor for Technicolor CGA."""
 
+    # Keep the full device table available live without storing it on every poll.
+    # Large tables exceed Recorder's attribute size limit; the count is recorded.
+    _unrecorded_attributes = frozenset({"hostTbl"})
+
     def __init__(self, technicolor_cga, hass, config_entry_id, host, name, **kwargs):
         super().__init__(technicolor_cga, hass, config_entry_id, host, name, **kwargs)        
 

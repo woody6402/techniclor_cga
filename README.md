@@ -188,3 +188,30 @@ access separately; a successful ping does not prove the web server is responding
 Please report model, firmware, polling interval, session option and sanitized errors.
 
 Feature-branch history and review bases are documented in [FEATURE_BRANCHES.md](FEATURE_BRANCHES.md).
+
+### HTTP debug logging
+
+Enable debug logging for `custom_components.technicolor_cga` through Home
+Assistant's integration debug logging action, or set this logger to `debug`.
+Every HTTP attempt (including login and retries) produces one DEBUG line with
+operation, host, OK/NOK, HTTP status, elapsed milliseconds and a diagnostic
+hint. OK describes the HTTP response and expected API envelope, not every sensor
+value. Invalid response structures contain field names and types, never values;
+request bodies, cookies, tokens and query values are omitted.
+
+Example (illustrative timing):
+
+```text
+WAN/LAN interfaces request succeeded for Technicolor device 192.168.0.1 (OK; HTTP 200; 42 ms): Response received
+WAN throughput request failed for Technicolor device 192.168.0.1 (NOK; HTTP 500; 18 ms): HTTP request failed; Response is not valid JSON
+```
+
+Optional `devStat` failures only appear at DEBUG level. Required polling failures
+still produce the existing WARNING summary. Logging does not change polling,
+login, session takeover or retry behaviour.
+
+### Host table history
+
+The full `hostTbl` device list remains available in live state attributes but is
+excluded from Recorder. The host count and small attributes remain recorded.
+This prevents large device lists from exceeding Recorder's 16 KB attribute limit.

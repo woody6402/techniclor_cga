@@ -14,6 +14,8 @@ from .polling import RouterPoller
 
 _LOGGER = logging.getLogger(__name__)
 DEFAULT_SCAN_SECONDS = 300
+# Entity updates only apply the shared snapshot. RouterPoller serializes I/O.
+PARALLEL_UPDATES = 0
 
 
 def _to_float(value):

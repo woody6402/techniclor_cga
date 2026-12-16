@@ -182,7 +182,7 @@ class LoginTests(unittest.TestCase):
         with self.assertLogs('router_api', level='DEBUG') as logs:
             self.api._request_salt()
         self.assertEqual(len(logs.output), 1)
-        self.assertIn('(OK;', logs.output[0])
+        self.assertIn('Login challenge OK (HTTP 200,', logs.output[0])
         self.assertIn('Login challenge received', logs.output[0])
         for secret in ('secret-salt', 'secret-websalt', 'seeksalthash', 'password'):
             self.assertNotIn(secret, logs.output[0])
@@ -193,7 +193,7 @@ class LoginTests(unittest.TestCase):
             with self.assertRaises(api_module.requests.Timeout):
                 self.api.interfaces()
         self.assertEqual(len(logs.output), 1)
-        self.assertIn('(NOK;', logs.output[0])
+        self.assertIn('WAN/LAN interfaces NOK (HTTP no response,', logs.output[0])
         self.assertIn('Timeout', logs.output[0])
         self.assertNotIn('secret URL', logs.output[0])
 
@@ -201,6 +201,14 @@ class LoginTests(unittest.TestCase):
         self.api.session.get.return_value = response({'data': {'counter': 1}})
         with self.assertNoLogs('router_api', level='INFO'):
             self.api.interfaces()
+
+    def test_close_releases_session_without_router_logout(self):
+        self.api.logged = True
+        self.api.close()
+        self.api.session.close.assert_called_once()
+        self.api.session.get.assert_not_called()
+        self.api.session.post.assert_not_called()
+        self.assertFalse(self.api.logged)
 
     def test_levels_and_interfaces_always_fetch_fresh_data(self):
         for name in ('levels', 'interfaces'):

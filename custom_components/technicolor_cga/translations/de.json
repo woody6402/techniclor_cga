@@ -15,6 +15,9 @@
           "force_logout": "Wenn aktiviert, darf Home Assistant eine belegte Router-Sitzung beenden. Eine aktive Browser-Sitzung wird dabei abgemeldet. Deaktiviert wartet Home Assistant auf freien Zugang."
         }
       }
+    },
+    "abort": {
+      "already_configured": "Dieser Router ist bereits eingerichtet."
     }
   },
   "options": {

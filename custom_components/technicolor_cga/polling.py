@@ -55,6 +55,7 @@ class RouterPoller:
         # _idle: unload may proceed once the current round has finished.
         self._stopped = False
         self._busy = False
+        self._refresh_failed = False
         self._idle = asyncio.Event()
         self._idle.set()
         # Calls are deliberately serial because they share one router session.
@@ -141,7 +142,6 @@ class RouterPoller:
                     self.diagnostics.update(
                         poll_status=status, failed_group=group, poll_error=message,
                     )
-                    _LOGGER.warning("Router refresh failed at %s; remaining groups skipped: %s", group, message)
                     break
             if self._stopped:
                 return False
@@ -157,6 +157,17 @@ class RouterPoller:
                 self.diagnostics.update(
                     poll_status="ok", last_success=datetime.now(timezone.utc).isoformat(),
                 )
+            # One warning per outage, including partial Wi-Fi failures. Keep
+            # subsequent failures in DEBUG until every required group recovers.
+            if self.diagnostics["poll_status"] == "ok":
+                if self._refresh_failed:
+                    _LOGGER.info("Router refresh recovered; all required groups available")
+                self._refresh_failed = False
+            else:
+                log = _LOGGER.debug if self._refresh_failed else _LOGGER.warning
+                log("Router refresh incomplete at %s: %s",
+                    self.diagnostics["failed_group"], self.diagnostics["poll_error"])
+                self._refresh_failed = True
             return True
         finally:
             # Release async_stop() waiters even when the round fails or is stopped.

@@ -91,6 +91,30 @@ class PollingTests(unittest.IsolatedAsyncioTestCase):
         await self.poller.async_refresh()
         self.assertEqual(len(self.poller.data), 7)
 
+    async def test_outage_logged_once_until_full_recovery(self):
+        with self.assertLogs('polling', level='DEBUG') as logs:
+            self.api.dhcp.side_effect = TimeoutError('offline')
+            await self.poller.async_refresh()
+            await self.poller.async_refresh()
+            self.api.dhcp.side_effect = None
+            self.api.wifi.return_value = {'1': {'RadioEnable': 'true'}, '2': None}
+            await self.poller.async_refresh()
+            self.api.wifi.return_value = {'1': {'RadioEnable': 'true'}, '2': {'RadioEnable': 'true'}}
+            self.api.throughput.return_value = None
+            await self.poller.async_refresh()
+            await self.poller.async_refresh()
+            self.api.dhcp.side_effect = TimeoutError('offline again')
+            await self.poller.async_refresh()
+        self.assertEqual([r.levelname for r in logs.records],
+                         ['WARNING', 'DEBUG', 'DEBUG', 'INFO', 'WARNING'])
+        self.assertIn('recovered', logs.records[3].getMessage())
+
+    async def test_partial_wifi_starts_outage(self):
+        self.api.wifi.return_value = {'1': {'RadioEnable': 'true'}, '2': None}
+        with self.assertLogs('polling', level='WARNING') as logs:
+            await self.poller.async_refresh()
+        self.assertIn('wifi', logs.output[0])
+
     async def test_stop_and_overlap(self):
         pending = asyncio.get_running_loop().create_future()
         self.hass.async_add_executor_job = Mock(return_value=pending)

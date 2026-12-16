@@ -52,6 +52,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             entry_data["unsub"]()
         if entry_data.get("poller"):
             await entry_data["poller"].async_stop()
+        await hass.async_add_executor_job(api.close)
         raise
     return True
 
@@ -69,6 +70,10 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     unload_ok = await hass.config_entries.async_forward_entry_unload(entry, "sensor")
     if unload_ok:
+        # Polling is drained and entities unloaded; no code can use the session.
+        # Keep it open when unloading fails, since polling resumes below.
+        if entry_data and entry_data.get("api"):
+            await hass.async_add_executor_job(entry_data["api"].close)
         hass.data[DOMAIN].pop(entry.entry_id, None)
     elif entry_data and entry_data.get("start_polling"):
         entry_data["poller"].resume()

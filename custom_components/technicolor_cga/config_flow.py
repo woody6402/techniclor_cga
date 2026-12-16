@@ -30,11 +30,22 @@ class TechnicolorCGAConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 ),
             )
 
+        # Check locally before creating another poller for the same address.
+        # Options override data for existing entries, just as they do at setup.
+        # This deliberately performs no DNS lookup or router login.
+        host = user_input[CONF_HOST].strip()
+        for entry in self._async_current_entries():
+            configured_host = entry.options.get(
+                CONF_HOST, entry.data.get(CONF_HOST, "192.168.0.1")
+            )
+            if configured_host.strip().casefold() == host.casefold():
+                return self.async_abort(reason="already_configured")
+
         # Verbindung in data, ScanInterval in options speichern
         data = {
             CONF_USERNAME: user_input[CONF_USERNAME],
             CONF_PASSWORD: user_input[CONF_PASSWORD],
-            CONF_HOST: user_input[CONF_HOST],
+            CONF_HOST: host,
         }
         options = {
             CONF_FORCE_LOGOUT: user_input.get(CONF_FORCE_LOGOUT, False),

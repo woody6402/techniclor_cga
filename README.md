@@ -4,7 +4,7 @@ Custom integration for Technicolor CGA cable gateways. System, network, DOCSIS
 and Wi-Fi sensors are grouped under one device. Configuration is available in
 the Home Assistant UI; no YAML is required.
 
-**0.9.6b1 is a prerelease candidate.** The new combined polling and session
+**0.9.6b3 is a prerelease candidate.** The new combined polling and session
 handling still needs extended testing on real routers. Firmware-specific API
 behavior can differ between models and providers.
 
@@ -33,7 +33,7 @@ version. Local brand images are a separate HA 2026.3+ capability.
 
 Add `https://github.com/woody6402/techniclor_cga` as a custom repository of type
 **Integration**, then download Technicolor CGA. To test this prerelease, select
-`0.9.6b1` once it has been published and prerelease versions are visible in HACS.
+`0.9.6b3` once it has been published and prerelease versions are visible in HACS.
 
 ### Manual
 
@@ -202,12 +202,14 @@ request bodies, cookies, tokens and query values are omitted.
 Example (illustrative timing):
 
 ```text
-WAN/LAN interfaces request succeeded for Technicolor device 192.168.0.1 (OK; HTTP 200; 42 ms): Response received
-WAN throughput request failed for Technicolor device 192.168.0.1 (NOK; HTTP 500; 18 ms): HTTP request failed; Response is not valid JSON
+WAN/LAN interfaces OK (HTTP 200, 42 ms)
+WAN throughput NOK (HTTP 500, 18 ms): HTTP request failed; Response is not valid JSON
 ```
 
 Optional `devStat` failures only appear at DEBUG level. Required polling failures
-still produce the existing WARNING summary. Logging does not change polling,
+produce one WARNING when a polling outage begins. Further failed rounds are
+logged at DEBUG; full recovery produces one INFO message. Partial Wi-Fi failures
+count as an outage, while unsupported optional throughput data does not. Logging does not change polling,
 login, session takeover or retry behaviour.
 
 ### Host table history
@@ -215,3 +217,17 @@ login, session takeover or retry behaviour.
 The full `hostTbl` device list remains available in live state attributes but is
 excluded from Recorder. The host count and small attributes remain recorded.
 This prevents large device lists from exceeding Recorder's 16 KB attribute limit.
+
+### Polling lifecycle
+
+Entity updates only read the shared snapshot (`PARALLEL_UPDATES = 0`); the poller
+continues to serialize all router requests. Successful unload waits for in-flight
+polling, unloads the sensor platform and closes the local HTTP session. No router
+logout is sent. If platform unloading fails, the session stays open and polling
+resumes.
+
+New setup entries are rejected when the same host is already configured,
+including a host changed through options. Comparison ignores surrounding spaces
+and hostname case and makes no router requests. This does not identify aliases
+(hostname versus IP), migrate existing duplicates, or guard later host edits in
+options.

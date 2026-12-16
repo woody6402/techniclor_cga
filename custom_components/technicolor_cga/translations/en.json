@@ -15,6 +15,9 @@
           "force_logout": "When enabled, Home Assistant may end an occupied router session, logging out an active browser session. When disabled, Home Assistant waits for access."
         }
       }
+    },
+    "abort": {
+      "already_configured": "This router is already configured."
     }
   },
   "options": {

@@ -29,6 +29,14 @@ class TechnicolorCGA:
         self.session.headers.update({"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/105.0.0.0 Safari/537.36"})
         self.session.headers.update({"X-Requested-With": "XMLHttpRequest"})
 
+    def close(self):
+        """Release local HTTP connections; never send a router logout request.
+
+        The caller must stop and drain polling before closing this session.
+        """
+        self.session.close()
+        self.logged = False
+
     def endpoint(self, target, options):
         opts = ",".join(options)
         now = int(time.time())
@@ -49,6 +57,26 @@ class TechnicolorCGA:
         if isinstance(value, list):
             return {"type": "list", "length": len(value)}
         return type(value).__name__
+
+    @staticmethod
+    def _missing_requested_fields(path, payload):
+        """Return requested system/DHCP fields absent from a JSON response.
+
+        Only field names are returned. Response values, error strings and
+        credentials are deliberately never included in diagnostic logging.
+        """
+        prefixes = ("/api/v1/system/", "/api/v1/dhcp/v4/1/")
+        if not path.startswith(prefixes):
+            return []
+
+        data = payload.get("data") if isinstance(payload, dict) else None
+        if not isinstance(data, dict):
+            return []
+
+        requested = path.rsplit("/", 1)[-1].split(",")
+        return list(dict.fromkeys(
+            field for field in requested if field and field not in data
+        ))
 
     def _request(self, method, endpoint, **kwargs):
         """One DEBUG line per HTTP attempt, without bodies, headers or query values.
@@ -89,12 +117,12 @@ class TechnicolorCGA:
             if path.endswith("/session/login"):
                 name = ("Login challenge" if kwargs.get("data", {}).get("password")
                         == "seeksalthash" else "Login")
+            detail = "" if ok and hint == "Response received" else ": " + hint
             _LOGGER.debug(
-                "%s request %s for Technicolor device %s (%s; HTTP %s; %.0f ms): %s",
-                name, "succeeded" if ok else "failed",
-                self.server.removeprefix("http://"), "OK" if ok else "NOK",
+                "%s %s (HTTP %s, %.0f ms)%s",
+                name, "OK" if ok else "NOK",
                 response.status_code if response is not None else "no response",
-                (time.monotonic() - started) * 1000, hint,
+                (time.monotonic() - started) * 1000, detail,
             )
 
     def _response_hint(self, path, payload, request_data):
@@ -126,6 +154,9 @@ class TechnicolorCGA:
                      and payload[radio]["data"]]
             return len(valid) == 2, "Valid Wi-Fi radios: " + str(len(valid)) + "/2"
         if payload.get("error") not in (None, "ok"):
+            missing = self._missing_requested_fields(path, payload)
+            if missing:
+                return False, "Router API reported an error; missing fields: " + ", ".join(missing)
             return False, "Router API reported an error; response structure: " + repr(self._response_shape(payload))
         if path.endswith(("/session/menu", "/reset")) or payload.get("data"):
             return True, "Response received"
@@ -217,7 +248,6 @@ class TechnicolorCGA:
             "HardwareVersion",
             "FirmwareName",
             "CMMACAddress",
-            "MACAddressRT",
             "UpTime",
             "LocalTime",
             "LanMode",
@@ -328,8 +358,7 @@ class TechnicolorCGA:
             "SubnetMaskRT",
             "IPAddressGW",
             "DNSTblRT",
-            "PoolEnable",
-            "WanAddressMode"
+            "PoolEnable"
         ]
 
         endpoint = self.endpoint("dhcp/v4/1", options)

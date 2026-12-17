@@ -4,7 +4,7 @@ Custom integration for Technicolor CGA cable gateways. System, network, DOCSIS
 and Wi-Fi sensors are grouped under one device. Configuration is available in
 the Home Assistant UI; no YAML is required.
 
-**0.9.6b3 is a prerelease candidate.** The new combined polling and session
+**0.9.6b4 is a prerelease candidate.** The new combined polling and session
 handling still needs extended testing on real routers. Firmware-specific API
 behavior can differ between models and providers.
 
@@ -33,7 +33,7 @@ version. Local brand images are a separate HA 2026.3+ capability.
 
 Add `https://github.com/woody6402/techniclor_cga` as a custom repository of type
 **Integration**, then download Technicolor CGA. To test this prerelease, select
-`0.9.6b3` once it has been published and prerelease versions are visible in HACS.
+`0.9.6b4` once it has been published and prerelease versions are visible in HACS.
 
 ### Manual
 

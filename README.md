@@ -4,7 +4,7 @@ Custom integration for Technicolor CGA cable gateways. System, network, DOCSIS
 and Wi-Fi sensors are grouped under one device. Configuration is available in
 the Home Assistant UI; no YAML is required.
 
-**0.9.6b1 is a prerelease candidate.** The new combined polling and session
+**0.9.6b4 is a prerelease candidate.** The new combined polling and session
 handling still needs extended testing on real routers. Firmware-specific API
 behavior can differ between models and providers.
 
@@ -33,7 +33,7 @@ version. Local brand images are a separate HA 2026.3+ capability.
 
 Add `https://github.com/woody6402/techniclor_cga` as a custom repository of type
 **Integration**, then download Technicolor CGA. To test this prerelease, select
-`0.9.6b1` once it has been published and prerelease versions are visible in HACS.
+`0.9.6b4` once it has been published and prerelease versions are visible in HACS.
 
 ### Manual
 
@@ -136,11 +136,44 @@ It reports a link state, **not an Internet connectivity test**. Attributes inclu
 L3 status, bitrate, duplex and counters. LAN Ports counts `Up` entries in
 `LANEtherTable`, with the table and `LANStats` exposed as attributes.
 
-WAN counters are cumulative and use `total_increasing`; byte counters use bytes
-and the data-size device class. Some firmware has been reported to clamp byte
-counters at **2,147,483,647** instead of wrapping. If a counter plateaus there,
-it cannot be used for reliable long-term traffic totals. Verify behavior on your
-own firmware; packet/error counters are separate values.
+WAN counters use `total_increasing`; byte counters use bytes and the data-size
+device class. On firmware that exposes `/api/v1/overview/devStat`, **WAN Bytes
+Received** and **WAN Bytes Sent** prefer those 64-bit totals (`source:
+overview/devStat`) and fall back to `dig_interface` (`source: dig_interface`)
+on firmware without `devStat`. Once `overview/devStat` is detected, the sensor
+latches onto it for that runtime so a transient failure marks it unavailable
+rather than falling back to a 32-bit counter.
+
+Some firmware clamps `dig_interface` byte counters at **2,147,483,647** or
+**4,294,967,295** instead of wrapping; if a counter plateaus there, it cannot
+be used for long-term traffic totals.
+
+On firmware where `overview/devStat` is available, note that it is a **rolling
+30-day window** (matching the *"Your consumption since …"* date in the modem
+web UI), not a monotonic counter since boot: at the top of each hour (`:00`),
+the modem evicts the traffic bucket from 30 days earlier, so the raw counter
+steps downward whenever an active hour ages out.
+
+To get **monotonically increasing** monthly, yearly, or lifetime totals in Home
+Assistant, feed the byte sensor into `utility_meter` — it tracks the previous
+snapshot and accumulates only positive deltas, ignoring the `:00` roll-offs and
+modem reboots (omitting `cycle` creates a non-resetting lifetime counter):
+
+```yaml
+utility_meter:
+  wan_download_monthly:
+    source: sensor.technicolor_wan_bytes_received
+    cycle: monthly
+  wan_download_yearly:
+    source: sensor.technicolor_wan_bytes_received
+    cycle: yearly
+  wan_download_total:
+    source: sensor.technicolor_wan_bytes_received
+```
+
+*(During the single `:00` poll where a 30-day-old bucket rolls off, any new
+traffic in that minute that is offset by evicted bytes is skipped, which
+typically under-counts by ~1–2%.)*
 
 ### Wi-Fi
 
@@ -188,3 +221,46 @@ access separately; a successful ping does not prove the web server is responding
 Please report model, firmware, polling interval, session option and sanitized errors.
 
 Feature-branch history and review bases are documented in [FEATURE_BRANCHES.md](FEATURE_BRANCHES.md).
+
+### HTTP debug logging
+
+Enable debug logging for `custom_components.technicolor_cga` through Home
+Assistant's integration debug logging action, or set this logger to `debug`.
+Every HTTP attempt (including login and retries) produces one DEBUG line with
+operation, host, OK/NOK, HTTP status, elapsed milliseconds and a diagnostic
+hint. OK describes the HTTP response and expected API envelope, not every sensor
+value. Invalid response structures contain field names and types, never values;
+request bodies, cookies, tokens and query values are omitted.
+
+Example (illustrative timing):
+
+```text
+WAN/LAN interfaces OK (HTTP 200, 42 ms)
+WAN throughput NOK (HTTP 500, 18 ms): HTTP request failed; Response is not valid JSON
+```
+
+Optional `devStat` failures only appear at DEBUG level. Required polling failures
+produce one WARNING when a polling outage begins. Further failed rounds are
+logged at DEBUG; full recovery produces one INFO message. Partial Wi-Fi failures
+count as an outage, while unsupported optional throughput data does not. Logging does not change polling,
+login, session takeover or retry behaviour.
+
+### Host table history
+
+The full `hostTbl` device list remains available in live state attributes but is
+excluded from Recorder. The host count and small attributes remain recorded.
+This prevents large device lists from exceeding Recorder's 16 KB attribute limit.
+
+### Polling lifecycle
+
+Entity updates only read the shared snapshot (`PARALLEL_UPDATES = 0`); the poller
+continues to serialize all router requests. Successful unload waits for in-flight
+polling, unloads the sensor platform and closes the local HTTP session. No router
+logout is sent. If platform unloading fails, the session stays open and polling
+resumes.
+
+New setup entries are rejected when the same host is already configured,
+including a host changed through options. Comparison ignores surrounding spaces
+and hostname case and makes no router requests. This does not identify aliases
+(hostname versus IP), migrate existing duplicates, or guard later host edits in
+options.

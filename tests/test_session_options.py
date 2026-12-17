@@ -19,13 +19,36 @@ def method(class_name, name):
 
 class OptionTests(unittest.IsolatedAsyncioTestCase):
     async def test_setup_defaults_to_no_takeover(self):
-        flow = SimpleNamespace(async_create_entry=Mock())
+        flow = SimpleNamespace(async_create_entry=Mock(), _async_current_entries=Mock(return_value=[]))
         fn = method('TechnicolorCGAConfigFlow', 'async_step_user')
         values = dict(host='router', username='user', password='test', scan_interval=300)
         await fn(flow, values)
         self.assertFalse(flow.async_create_entry.call_args.kwargs['options']['force_logout'])
         await fn(flow, dict(values, force_logout=True))
         self.assertTrue(flow.async_create_entry.call_args.kwargs['options']['force_logout'])
+
+    async def test_duplicate_host_aborts_without_creating_entry(self):
+        fn = method('TechnicolorCGAConfigFlow', 'async_step_user')
+        values = dict(host=' Router.Local ', username='user', password='test', scan_interval=300)
+        for entry in (
+            SimpleNamespace(data={'host': 'router.local'}, options={}),
+            SimpleNamespace(data={'host': 'old-router'}, options={'host': 'ROUTER.local'}),
+        ):
+            flow = SimpleNamespace(async_create_entry=Mock(), async_abort=Mock(),
+                                   _async_current_entries=Mock(return_value=[entry]))
+            await fn(flow, values)
+            flow.async_abort.assert_called_once_with(reason='already_configured')
+            flow.async_create_entry.assert_not_called()
+
+    async def test_different_host_and_overridden_old_address_are_allowed(self):
+        fn = method('TechnicolorCGAConfigFlow', 'async_step_user')
+        entry = SimpleNamespace(data={'host': 'old-router'}, options={'host': 'current-router'})
+        for host in ('other-router', 'old-router'):
+            flow = SimpleNamespace(async_create_entry=Mock(), async_abort=Mock(),
+                                   _async_current_entries=Mock(return_value=[entry]))
+            await fn(flow, dict(host=' ' + host + ' ', username='user', password='test', scan_interval=300))
+            flow.async_abort.assert_not_called()
+            self.assertEqual(flow.async_create_entry.call_args.kwargs['data']['host'], host)
 
     async def test_options_toggle_preserves_other_options_and_reloads(self):
         entry = SimpleNamespace(data={'username': 'user'}, options={'other': 42}, entry_id='test')

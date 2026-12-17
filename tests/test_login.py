@@ -11,7 +11,7 @@ spec.loader.exec_module(api_module)
 
 
 def response(data):
-    return Mock(json=Mock(return_value=data))
+    return Mock(status_code=200, json=Mock(return_value=data))
 
 
 class LoginTests(unittest.TestCase):
@@ -118,6 +118,97 @@ class LoginTests(unittest.TestCase):
         with self.assertRaises(api_module.RouterSessionBusy):
             self.api.login()
         self.assertEqual(self.api.session.post.call_count, 2)
+
+    def test_throughput_unsupported_does_not_relogin(self):
+        self.api.login = Mock()
+        not_found = response({'error': 'error', 'message': 'Not Found'})
+        not_found.status_code = 404
+        invalid_json = Mock(status_code=200)
+        invalid_json.json.side_effect = ValueError('not json')
+        for resp in (
+            not_found,
+            invalid_json,
+            response({'error': 'error', 'message': 'Invalid URL!'}),
+            response({'error': 'ok', 'data': {}}),
+        ):
+            self.api.session.get.return_value = resp
+            self.assertIsNone(self.api.throughput())
+        self.api.login.assert_not_called()
+
+    def test_throughput_unauthorized_retries_once(self):
+        self.api.session.get.side_effect = [
+            response({'error': 'error', 'message': 'Unauthorized access!'}),
+            response({'error': 'ok', 'data': {'devStat': {'state': 0, 'ThrptDnload': '1234'}}}),
+        ]
+        self.api.login = Mock()
+        self.assertEqual(self.api.throughput(), {'state': 0, 'ThrptDnload': '1234'})
+        self.api.login.assert_called_once()
+        self.assertEqual(self.api.session.get.call_count, 2)
+    def test_throughput_invalid_structure_logs_without_values(self):
+        self.api.session.get.return_value = response({
+            'data': {'devStat': {}, 'token': 'secret-token'},
+            'message': 'sensitive message',
+        })
+        self.api.session.get.return_value.status_code = 200
+        with self.assertLogs('router_api', level='DEBUG') as logs:
+            self.assertIsNone(self.api.throughput())
+        message = ' '.join(logs.output)
+        self.assertIn('HTTP 200', message)
+        self.assertIn('devStat', message)
+        self.assertNotIn('secret-token', message)
+        self.assertNotIn('sensitive message', message)
+
+    def test_throughput_non_json_logs_status_without_body(self):
+        self.api.session.get.return_value.status_code = 500
+        self.api.session.get.return_value.json.side_effect = ValueError('bad JSON')
+        with self.assertLogs('router_api', level='DEBUG') as logs:
+            self.assertIsNone(self.api.throughput())
+        self.assertIn('HTTP 500', logs.output[0])
+        self.assertIn('Response is not valid JSON', logs.output[0])
+
+    def test_throughput_logs_missing_data_before_login_retry(self):
+        self.api.session.get.side_effect = [
+            response({'message': 'Unauthorized!'}),
+            response({'data': {'devStat': {'state': 0}}}),
+        ]
+        self.api.login = Mock()
+        with self.assertLogs('router_api', level='DEBUG') as logs:
+            self.assertEqual(self.api.throughput(), {'state': 0})
+        self.assertEqual(len(logs.output), 2)
+        self.api.login.assert_called_once()
+
+    def test_http_debug_one_line_per_call_and_no_credentials(self):
+        self.api.session.post.return_value = response({'salt': 'secret-salt', 'saltwebui': 'secret-websalt'})
+        with self.assertLogs('router_api', level='DEBUG') as logs:
+            self.api._request_salt()
+        self.assertEqual(len(logs.output), 1)
+        self.assertIn('Login challenge OK (HTTP 200,', logs.output[0])
+        self.assertIn('Login challenge received', logs.output[0])
+        for secret in ('secret-salt', 'secret-websalt', 'seeksalthash', 'password'):
+            self.assertNotIn(secret, logs.output[0])
+
+    def test_timeout_logs_once_and_propagates(self):
+        self.api.session.get.side_effect = api_module.requests.Timeout('secret URL')
+        with self.assertLogs('router_api', level='DEBUG') as logs:
+            with self.assertRaises(api_module.requests.Timeout):
+                self.api.interfaces()
+        self.assertEqual(len(logs.output), 1)
+        self.assertIn('WAN/LAN interfaces NOK (HTTP no response,', logs.output[0])
+        self.assertIn('Timeout', logs.output[0])
+        self.assertNotIn('secret URL', logs.output[0])
+
+    def test_request_logging_is_silent_without_debug(self):
+        self.api.session.get.return_value = response({'data': {'counter': 1}})
+        with self.assertNoLogs('router_api', level='INFO'):
+            self.api.interfaces()
+
+    def test_close_releases_session_without_router_logout(self):
+        self.api.logged = True
+        self.api.close()
+        self.api.session.close.assert_called_once()
+        self.api.session.get.assert_not_called()
+        self.api.session.post.assert_not_called()
+        self.assertFalse(self.api.logged)
 
     def test_levels_and_interfaces_always_fetch_fresh_data(self):
         for name in ('levels', 'interfaces'):

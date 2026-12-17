@@ -55,12 +55,14 @@ class RouterPoller:
         # _idle: unload may proceed once the current round has finished.
         self._stopped = False
         self._busy = False
+        self._refresh_failed = False
         self._idle = asyncio.Event()
         self._idle.set()
         # Calls are deliberately serial because they share one router session.
         # DHCP feeds all DHCP sensors, Hosts feeds both device sensors, and so on.
         # API methods fetch fresh data; sharing happens through this snapshot.
-        # WiFi is last so its failure cannot prevent earlier groups from loading.
+        # WiFi and throughput are last so their failure cannot prevent earlier
+        # groups from loading on firmware variants that lack those endpoints.
         self._groups = (
             ("system", api.system),
             ("dhcp", api.dhcp),
@@ -68,7 +70,11 @@ class RouterPoller:
             ("levels", api.levels),
             ("interfaces", api.interfaces),
             ("wifi", api.wifi),
+            ("throughput", api.throughput),
         )
+        # Optional groups may return None on firmware variants that do not
+        # expose the endpoint, without marking the polling round as failed.
+        self._optional_groups = frozenset({"throughput"})
 
     async def async_refresh(self):
         """Fetch a round and publish its new, possibly incomplete snapshot.
@@ -115,6 +121,8 @@ class RouterPoller:
                         except Exception:
                             pass
                         raise
+                    if data is None and group in self._optional_groups:
+                        continue
                     if not isinstance(data, dict) or not data:
                         raise ValueError(f"Missing or invalid {group} data")
                     snapshot[group] = data
@@ -134,7 +142,6 @@ class RouterPoller:
                     self.diagnostics.update(
                         poll_status=status, failed_group=group, poll_error=message,
                     )
-                    _LOGGER.warning("Router refresh failed at %s; remaining groups skipped: %s", group, message)
                     break
             if self._stopped:
                 return False
@@ -143,10 +150,24 @@ class RouterPoller:
             # sensors become unavailable. Never present old values as fresh data.
             # sensor.py writes the resulting states to HA after this method returns.
             self.data = snapshot
-            if len(snapshot) == len(self._groups) and self.diagnostics["poll_status"] == "updating":
+            required_groups = {
+                group for group, _ in self._groups if group not in self._optional_groups
+            }
+            if required_groups.issubset(snapshot) and self.diagnostics["poll_status"] == "updating":
                 self.diagnostics.update(
                     poll_status="ok", last_success=datetime.now(timezone.utc).isoformat(),
                 )
+            # One warning per outage, including partial Wi-Fi failures. Keep
+            # subsequent failures in DEBUG until every required group recovers.
+            if self.diagnostics["poll_status"] == "ok":
+                if self._refresh_failed:
+                    _LOGGER.info("Router refresh recovered; all required groups available")
+                self._refresh_failed = False
+            else:
+                log = _LOGGER.debug if self._refresh_failed else _LOGGER.warning
+                log("Router refresh incomplete at %s: %s",
+                    self.diagnostics["failed_group"], self.diagnostics["poll_error"])
+                self._refresh_failed = True
             return True
         finally:
             # Release async_stop() waiters even when the round fails or is stopped.
